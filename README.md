@@ -1,5 +1,10 @@
 # VitalsGPUx
 
+> **Disclaimer**: Portions (or all) of this codebase were AI-generated ("vibe-coded" with Claude) for rapid prototyping. It is provided "as is" without warranty of any kind. Please review the code and test thoroughly in a safe environment before relying on it.
+
+> **Developer Disclaimer**: It works on my machine, hasn't been rigorously audited, and may contain creative edge cases. Review before running in production!
+
+
 A terminal dashboard for NVIDIA GPUs, built for a Quadro P2000 on Unraid. It is in the style of nvitop and amdtop.
 
 It polls `nvidia-smi -q -x` and needs no cgo or NVML bindings, so it builds as a single static binary.
