@@ -361,7 +361,7 @@ func clip(lines []string, n int) []string {
 }
 
 func (m *model) header(W int) string {
-	left := bold(cBlue, "VitalsGPUx")
+	left := bold(cBlue, "VitalsGPUx") + fg(cDim, " "+version)
 	if m.hostS.hostname != "" {
 		left += "  " + fg(cFg, m.hostS.hostname)
 	}

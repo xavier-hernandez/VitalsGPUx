@@ -17,7 +17,11 @@ import (
 	"github.com/muesli/termenv"
 )
 
+// version is set at build time: -ldflags "-X main.version=v0.1.0".
+var version = "dev"
+
 func main() {
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	interval := flag.Duration("i", time.Second, "refresh interval (250ms, 500ms, 1s, 2s, 5s, 10s)")
 	smi := flag.String("smi", "nvidia-smi", "path to nvidia-smi")
 	file := flag.String("file", "", "read a saved `nvidia-smi -q -x` dump instead of running nvidia-smi")
@@ -26,6 +30,10 @@ func main() {
 	color := flag.String("color", "auto", "colour mode: auto, truecolor, 256, 16")
 	flag.BoolVar(&fahrenheit, "f", false, "show temperatures in °F")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("vitalsgpux", version)
+		return
+	}
 	setColorProfile(*color)
 
 	var src Source

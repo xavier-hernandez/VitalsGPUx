@@ -1,0 +1,3 @@
+# Build output: binaries are published on GitHub Releases, not committed.
+dist/
+*.exe

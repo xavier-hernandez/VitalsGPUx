@@ -1,0 +1,53 @@
+# Builds release binaries and publishes a GitHub Release when a version tag
+# (v0.1.0, v1.2.3, ...) is pushed:
+#   git tag v0.1.0 && git push origin v0.1.0
+# If docs/release-notes/<tag>.md exists it is used as the release notes;
+# otherwise GitHub generates notes from the commits since the last tag.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build
+        env:
+          TAG: ${{ github.ref_name }}
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 windows/amd64; do
+            os=${target%/*}; arch=${target#*/}
+            ext=""; [ "$os" = windows ] && ext=".exe"
+            GOOS=$os GOARCH=$arch go build -trimpath \
+              -ldflags "-s -w -X main.version=$TAG" \
+              -o "dist/vitalsgpux-$os-$arch$ext" .
+          done
+          cd dist && sha256sum * > checksums.txt && cat checksums.txt
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          notes="docs/release-notes/$TAG.md"
+          if [ -f "$notes" ]; then
+            gh release create "$TAG" dist/* --title "VitalsGPUx $TAG" --notes-file "$notes"
+          else
+            gh release create "$TAG" dist/* --title "VitalsGPUx $TAG" --generate-notes
+          fi

@@ -1,4 +1,4 @@
-module vitalsgpux
+module github.com/xavier-hernandez/VitalsGPUx
 
 go 1.26.2
 

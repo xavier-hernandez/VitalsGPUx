@@ -156,7 +156,7 @@ func brailleGraph(vals []float64, w, h int, rowColor func(float64) lipgloss.Colo
 		}
 		levels[off+i] = l
 	}
-	left := [4]rune{0x40, 0x04, 0x02, 0x01} // bottom→top: dots 7,3,2,1
+	left := [4]rune{0x40, 0x04, 0x02, 0x01}  // bottom→top: dots 7,3,2,1
 	right := [4]rune{0x80, 0x20, 0x10, 0x08} // dots 8,6,5,4
 	dim := lipgloss.NewStyle().Foreground(cGrid)
 	rows := make([]string, h)

@@ -18,6 +18,24 @@ It polls `nvidia-smi -q -x` and needs no cgo or NVML bindings, so it builds as a
 
 **Display options:** each meter row has its own colour, and bars shade from light to dark across their width. You can switch between smooth and LED-segment bars, and between °C and °F.
 
+## Download
+
+Download a binary for your system from the [latest release](https://github.com/xavier-hernandez/VitalsGPUx/releases/latest):
+
+| System | File |
+|---|---|
+| Unraid, or 64-bit Intel/AMD Linux | [`vitalsgpux-linux-amd64`](https://github.com/xavier-hernandez/VitalsGPUx/releases/latest/download/vitalsgpux-linux-amd64) |
+| 64-bit ARM Linux with an NVIDIA GPU (e.g. Ampere Altra or Grace servers) | [`vitalsgpux-linux-arm64`](https://github.com/xavier-hernandez/VitalsGPUx/releases/latest/download/vitalsgpux-linux-arm64) |
+| Windows | [`vitalsgpux-windows-amd64.exe`](https://github.com/xavier-hernandez/VitalsGPUx/releases/latest/download/vitalsgpux-windows-amd64.exe) |
+
+Each release also has a `checksums.txt` file. To verify a download, run `sha256sum -c checksums.txt --ignore-missing`.
+
+If you have Go, you can install it with `go install` instead:
+
+```sh
+go install github.com/xavier-hernandez/VitalsGPUx@latest   # installs as "VitalsGPUx" in ~/go/bin
+```
+
 ## Requirements
 
 **To run**
@@ -25,7 +43,7 @@ It polls `nvidia-smi -q -x` and needs no cgo or NVML bindings, so it builds as a
 - **An NVIDIA GPU.** AMD and Intel GPUs are not supported, because VitalsGPUx reads everything from `nvidia-smi`.
 - **The NVIDIA driver, including `nvidia-smi`.** On Unraid, install the **Nvidia Driver** plugin from Community Applications. On other Linux systems and on Windows, the standard NVIDIA driver includes `nvidia-smi`. If it isn't on your `PATH`, pass `-smi /path/to/nvidia-smi`.
   - Pascal cards (such as the Quadro P2000) are last supported by the **580** driver series. Don't upgrade to 590 or later.
-- **A binary built for your OS and CPU.** `dist/vitalsgpux-linux-amd64` is for 64-bit Intel/AMD Linux only. For other systems, see [Build](#build).
+- **A binary for your OS and CPU.** See [Download](#download), or [Build](#build) one yourself.
 - **A terminal** with UTF-8, at least 256 colours, and a font that includes Braille characters (used by the history graphs). Windows Terminal, iTerm2, kitty, and most modern terminals work.
 
 **Not required:** the CUDA toolkit, the Go runtime, or any shared libraries. The CUDA version in the header is what the driver supports; VitalsGPUx doesn't use CUDA itself.
@@ -46,21 +64,35 @@ Some fields show `n/a` on cards that don't report them. For example, many GeForc
 
 ```sh
 # Unraid (static linux/amd64 binary)
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o dist/vitalsgpux-linux-amd64 .
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=dev" -o dist/vitalsgpux-linux-amd64 .
 ```
 
 On Windows PowerShell, run `./build.ps1`.
 
 To build for other systems, change `GOOS`/`GOARCH`. For example, `GOOS=linux GOARCH=arm64` builds for ARM Linux, and `GOOS=windows GOARCH=amd64` builds a Windows `.exe`.
 
-## Install on Unraid
+### Releasing
+
+Pushing a version tag starts the [release workflow](.github/workflows/release.yml):
 
 ```sh
-scp dist/vitalsgpux-linux-amd64 root@tower:/boot/extra/vitalsgpux   # /boot survives reboots
-ssh root@tower
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The workflow runs the tests, builds the three binaries with the tag stamped in (`vitalsgpux -version`), and publishes a GitHub Release with the binaries and `checksums.txt` attached. If `docs/release-notes/<tag>.md` exists, it becomes the release notes. Otherwise GitHub generates notes from the commits.
+
+## Install on Unraid
+
+Run these on the Unraid server:
+
+```sh
+wget -O /boot/extra/vitalsgpux https://github.com/xavier-hernandez/VitalsGPUx/releases/latest/download/vitalsgpux-linux-amd64   # /boot survives reboots
 cp /boot/extra/vitalsgpux /usr/local/bin/vitalsgpux && chmod +x /usr/local/bin/vitalsgpux
 vitalsgpux
 ```
+
+If you built it yourself, copy it over instead: `scp dist/vitalsgpux-linux-amd64 root@tower:/boot/extra/vitalsgpux`.
 
 See [Requirements](#requirements). In short, install the **Nvidia Driver** plugin, and if each sample is slow, enable persistence mode with `nvidia-smi -pm 1`.
 
@@ -70,7 +102,7 @@ Unraid rebuilds `/usr/local/bin` at every boot. To reinstall VitalsGPUx automati
 cp /boot/extra/vitalsgpux /usr/local/bin/vitalsgpux && chmod +x /usr/local/bin/vitalsgpux
 ```
 
-To upgrade, copy the new binary to `/boot/extra/vitalsgpux` and run the `cp` line again.
+To upgrade, run the `wget` and `cp` lines again. Check which version you have with `vitalsgpux -version`.
 
 ## Uninstall
 
@@ -97,6 +129,7 @@ vitalsgpux -smi /path/to/nvidia-smi
 vitalsgpux -mock              # simulated P2000 (UI testing without the card)
 vitalsgpux -dump              # print one parsed sample as JSON (-1 = unavailable)
 vitalsgpux -file dump.xml     # replay a saved `nvidia-smi -q -x` output
+vitalsgpux -version           # print the version
 ```
 
 | Key | Action |
