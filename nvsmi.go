@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -14,27 +15,39 @@ import (
 
 // Snapshot is one sample of every GPU on the system.
 type Snapshot struct {
-	Time   time.Time
-	Driver string
-	CUDA   string
-	GPUs   []GPU
+	Time     time.Time
+	Driver   string // NVIDIA driver version
+	CUDA     string
+	XeKernel string // kernel version, when Intel xe GPUs are present
+	GPUs     []GPU
 }
+
+const (
+	vendorNVIDIA = "nvidia"
+	vendorIntel  = "intel"
+)
 
 // GPU holds the metrics we display. Unknown numeric values are NaN.
 type GPU struct {
 	Index       int
+	Vendor      string
 	Name        string
 	BusID       string
-	PState      string
+	PState      string // NVIDIA P-state, or GT idle state on Intel
 	Temp        float64
 	TempSlow    float64 // slowdown threshold, used to scale the temp bar
+	MemTemp     float64 // VRAM temperature
 	FanPct      float64
+	FanRPM      float64
 	PowerDraw   float64
 	PowerLimit  float64
 	UtilGPU     float64
 	UtilMem     float64 // memory controller (bandwidth) utilisation
-	UtilEnc     float64
-	UtilDec     float64
+	UtilEnc     float64 // NVIDIA NVENC
+	UtilDec     float64 // NVIDIA NVDEC
+	UtilVideo   float64 // Intel video engines (decode + encode)
+	UtilVEnh    float64 // Intel video enhancement engines (scaling, tone mapping)
+	UtilCopy    float64 // Intel copy/blitter engine
 	MemUsedMiB  float64
 	MemTotalMiB float64
 	ClkGfx      float64
@@ -61,10 +74,23 @@ type Proc struct {
 	Type      string
 	Name      string
 	UsedMiB   float64
+	GPUUtil   float64 // percent of the busiest engine (Intel only)
 	Cmd       string
 	CPU       float64
 	RSS       uint64
 	Container string
+}
+
+// nanGPU returns a GPU whose numeric fields are all NaN (unknown).
+func nanGPU() GPU {
+	var g GPU
+	v := reflect.ValueOf(&g).Elem()
+	for i := 0; i < v.NumField(); i++ {
+		if v.Field(i).Kind() == reflect.Float64 {
+			v.Field(i).SetFloat(math.NaN())
+		}
+	}
+	return g
 }
 
 func (g GPU) MemPct() float64 {
@@ -187,6 +213,7 @@ type xmlGPU struct {
 		GPU  string `xml:"gpu_temp"`
 		Slow string `xml:"gpu_temp_slow_threshold"`
 		Max  string `xml:"gpu_temp_max_threshold"`
+		Mem  string `xml:"memory_temp"`
 	} `xml:"temperature"`
 	PowerNew  *xmlPower `xml:"gpu_power_readings"` // driver >= 535
 	PowerOld  *xmlPower `xml:"power_readings"`     // older drivers
@@ -267,6 +294,10 @@ func parseSMI(data []byte) (*Snapshot, error) {
 			PowerDraw:   math.NaN(),
 			PowerLimit:  math.NaN(),
 		}
+		nan := math.NaN()
+		g.Vendor = vendorNVIDIA
+		g.MemTemp = num(x.Temp.Mem)
+		g.FanRPM, g.UtilVideo, g.UtilVEnh, g.UtilCopy = nan, nan, nan, nan
 		if g.BusID == "" {
 			g.BusID = x.ID
 		}
@@ -303,6 +334,7 @@ func parseSMI(data []byte) (*Snapshot, error) {
 				Name:    strings.TrimSpace(p.Name),
 				UsedMiB: num(p.Used),
 				CPU:     math.NaN(),
+				GPUUtil: math.NaN(),
 			})
 		}
 		snap.GPUs = append(snap.GPUs, g)

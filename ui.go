@@ -99,7 +99,7 @@ type model struct {
 	took   time.Duration
 	host   hostStats
 	hostOK bool
-	hist   map[int]*gpuHist
+	hist   map[string]*gpuHist
 	sel    int
 	paused bool
 	graphs bool
@@ -114,7 +114,7 @@ func newModel(src Source, interval time.Duration) *model {
 		}
 	}
 	return &model{src: src, hostS: newHostSampler(), procS: newProcSampler(), ivIdx: idx,
-		hist: map[int]*gpuHist{}, graphs: true}
+		hist: map[string]*gpuHist{}, graphs: true}
 }
 
 func (m *model) interval() time.Duration { return intervals[m.ivIdx] }
@@ -181,15 +181,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.snap != nil {
 			m.snap = msg.snap
 			for _, g := range msg.snap.GPUs {
-				h := m.hist[g.Index]
+				h := m.hist[g.BusID]
 				if h == nil {
 					h = newGPUHist()
-					m.hist[g.Index] = h
+					m.hist[g.BusID] = h
 				}
 				h.util.push(g.UtilGPU / 100)
 				h.vram.push(g.MemPct() / 100)
-				h.enc.push(g.UtilEnc / 100)
-				h.dec.push(g.UtilDec / 100)
+				h.enc.push(either(g.UtilEnc, g.UtilVideo) / 100) // NVENC, or Intel video engines
+				h.dec.push(either(g.UtilDec, g.UtilVEnh) / 100)  // NVDEC, or Intel video enhancement
 				h.pwr.push(g.PowerPct() / 100)
 				h.temp.push(g.Temp / 100)
 			}
@@ -210,6 +210,23 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // ---- formatting helpers ----
 
 func isNaN(v float64) bool { return math.IsNaN(v) }
+
+// either returns a unless it is NaN, else b.
+func either(a, b float64) float64 {
+	if isNaN(a) {
+		return b
+	}
+	return a
+}
+
+// tempScale is the temperature that fills the TEMP bar: the slowdown
+// threshold when the card reports one, else 100°C.
+func tempScale(g GPU) float64 {
+	if g.TempSlow > 0 {
+		return g.TempSlow
+	}
+	return 100
+}
 
 // fahrenheit switches temperature display units (values are stored in °C).
 var fahrenheit = false
@@ -366,9 +383,15 @@ func (m *model) header(W int) string {
 		left += "  " + fg(cFg, m.hostS.hostname)
 	}
 	if m.snap != nil {
-		left += fg(cDim, fmt.Sprintf("  %d device(s)  driver ", len(m.snap.GPUs))) + fg(cFg, m.snap.Driver)
+		left += fg(cDim, fmt.Sprintf("  %d device(s)", len(m.snap.GPUs)))
+		if m.snap.Driver != "" {
+			left += fg(cDim, "  nvidia ") + fg(cFg, m.snap.Driver)
+		}
 		if m.snap.CUDA != "" {
 			left += fg(cDim, "  CUDA ") + fg(cFg, m.snap.CUDA)
+		}
+		if m.snap.XeKernel != "" {
+			left += fg(cDim, "  xe ") + fg(cFg, m.snap.XeKernel)
 		}
 	}
 	right := time.Now().Format("2006-01-02 15:04:05")
@@ -432,7 +455,7 @@ func throttleStr(r []string) string {
 	for i, s := range r {
 		c := cYellow
 		switch {
-		case strings.Contains(s, "thermal"), strings.HasPrefix(s, "hw_"):
+		case strings.Contains(s, "thermal"), strings.HasPrefix(s, "hw_"), s == "prochot", strings.HasPrefix(s, "vr_"):
 			c = cRed
 		case s == "gpu_idle", strings.Contains(s, "clocks_setting"):
 			c = cDim
@@ -452,24 +475,54 @@ func (m *model) gpuBox(g GPU, W int) []string {
 		}
 		return s
 	}
-	nvenc := fg(cDim, "idle")
-	if g.EncSessions > 0 {
-		nvenc = fg(cCyan, fmt.Sprintf("%.0f session(s)  %.0f fps", g.EncSessions, g.EncFPS))
+	intel := g.Vendor == vendorIntel
+	tf := g.Temp / tempScale(g)
+
+	temp := fg(levelColor(tf*100), tempStr(g.Temp))
+	if !isNaN(g.MemTemp) {
+		temp += fg(cDim, "  vram ") + fg(cFg, tempStr(g.MemTemp))
+	}
+	if !isNaN(g.TempSlow) {
+		temp += fg(cDim, "  slowdown "+tempStr(g.TempSlow))
+	}
+	fan := fg(cFg, pctStr(g.FanPct))
+	if isNaN(g.FanPct) && !isNaN(g.FanRPM) {
+		fan = fg(cFg, numStr(g.FanRPM, "%.0f RPM"))
+	}
+	state := g.PState
+	if state == "" {
+		state = "n/a"
+	}
+	stateColor := pstateColor(g.PState)
+	if intel && strings.HasPrefix(g.PState, "C0") {
+		stateColor = cGreen
 	}
 	left := []string{
-		kv("P-State", bold(pstateColor(g.PState), g.PState)),
+		kv("State", bold(stateColor, state)),
 		kv("Bus", fg(cFg, g.BusID)),
-		kv("Temp", fg(levelColor(g.Temp/math.Max(g.TempSlow, 1)*100), tempStr(g.Temp))+
-			fg(cDim, "  slowdown "+tempStr(g.TempSlow))),
-		kv("Fan", fg(cFg, pctStr(g.FanPct))),
+		kv("Temp", temp),
+		kv("Fan", fan),
 		kv("Power", fg(cFg, numStr(g.PowerDraw, "%.1f W"))+fg(cDim, " / "+numStr(g.PowerLimit, "%.0f W"))),
 		kv("PCIe", "Gen "+mx(g.PCIeGen, g.PCIeGenMax, "%.0f")),
 		kv("Lanes", mx(g.PCIeWidth, g.PCIeWidMax, "x%.0f")),
-		kv("PCIe RX", fg(cFg, fmtRate(g.RxKBs))),
-		kv("PCIe TX", fg(cFg, fmtRate(g.TxKBs))),
-		kv("NVENC", nvenc),
-		kv("Throttle", throttleStr(g.Throttle)),
 	}
+	if intel {
+		media := fg(cDim, "idle")
+		if g.UtilVideo > 0 || g.UtilVEnh > 0 {
+			media = fg(cCyan, fmt.Sprintf("video %.0f%%  enhance %.0f%%", g.UtilVideo, g.UtilVEnh))
+		}
+		left = append(left, kv("Media", media))
+	} else {
+		nvenc := fg(cDim, "idle")
+		if g.EncSessions > 0 {
+			nvenc = fg(cCyan, fmt.Sprintf("%.0f session(s)  %.0f fps", g.EncSessions, g.EncFPS))
+		}
+		left = append(left,
+			kv("PCIe RX", fg(cFg, fmtRate(g.RxKBs))),
+			kv("PCIe TX", fg(cFg, fmtRate(g.TxKBs))),
+			kv("NVENC", nvenc))
+	}
+	left = append(left, kv("Throttle", throttleStr(g.Throttle)))
 
 	const lw, sw = 6, 17
 	meter := func(label string, frac float64, c lipgloss.Color, suffix string, w int) string {
@@ -488,15 +541,33 @@ func (m *model) gpuBox(g GPU, W int) []string {
 		gf, gs := clk(g.ClkGfx, g.ClkGfxMax)
 		mf, ms := clk(g.ClkMem, g.ClkMemMax)
 		vf, vs := clk(g.ClkVideo, g.ClkVideoMax)
-		tf := g.Temp / math.Max(g.TempSlow, 1)
+		vram := meter("VRAM", g.MemPct()/100, mVRAM, pc(g.MemPct())+fg(cDim, "  "+fmtMiB(g.MemUsedMiB)+"/"+fmtMiB(g.MemTotalMiB)), w)
+		power := meter("POWER", g.PowerPct()/100, mPower, pc(g.PowerPct())+fg(cDim, "  "+numStr(g.PowerDraw, "%.1fW")), w)
+		tempM := meter("TEMP", tf, mTemp, fg(levelColor(tf*100), fitRight(tempStr(g.Temp), 5)), w)
+		if intel {
+			// The fan has no known maximum on Intel, so its bar stays empty and
+			// the RPM is shown as text.
+			return []string{
+				meter("GPU", g.UtilGPU/100, mGPU, pc(g.UtilGPU)+fg(cDim, "  3D/compute"), w),
+				vram,
+				meter("VIDEO", g.UtilVideo/100, mEnc, pc(g.UtilVideo)+fg(cDim, "  enc/dec"), w),
+				meter("VENH", g.UtilVEnh/100, mDec, pc(g.UtilVEnh)+fg(cDim, "  scale/tone"), w),
+				meter("COPY", g.UtilCopy/100, mMemBW, pc(g.UtilCopy), w),
+				power,
+				tempM,
+				meter("FAN", math.NaN(), mFan, fitRight(numStr(g.FanRPM, "%.0f"), 4)+fg(cDim, " RPM"), w),
+				meter("GCLK", gf, mGClk, gs, w),
+				meter("MEDIA", vf, mVClk, vs, w),
+			}
+		}
 		return []string{
 			meter("GPU", g.UtilGPU/100, mGPU, pc(g.UtilGPU), w),
-			meter("VRAM", g.MemPct()/100, mVRAM, pc(g.MemPct())+fg(cDim, "  "+fmtMiB(g.MemUsedMiB)+"/"+fmtMiB(g.MemTotalMiB)), w),
+			vram,
 			meter("MEMBW", g.UtilMem/100, mMemBW, pc(g.UtilMem), w),
 			meter("ENC", g.UtilEnc/100, mEnc, pc(g.UtilEnc), w),
 			meter("DEC", g.UtilDec/100, mDec, pc(g.UtilDec), w),
-			meter("POWER", g.PowerPct()/100, mPower, pc(g.PowerPct())+fg(cDim, "  "+numStr(g.PowerDraw, "%.1fW")), w),
-			meter("TEMP", tf, mTemp, fg(levelColor(tf*100), fitRight(tempStr(g.Temp), 5)), w),
+			power,
+			tempM,
 			meter("FAN", g.FanPct/100, mFan, pc(g.FanPct), w),
 			meter("GCLK", gf, mGClk, gs, w),
 			meter("MCLK", mf, mMClk, ms, w),
@@ -510,12 +581,15 @@ func (m *model) gpuBox(g GPU, W int) []string {
 		rw := iw - leftW - 3
 		r := right(rw)
 		sep := fg(cGrid, " │ ")
-		for i := range r {
-			l := ""
+		for i := 0; i < max(len(r), len(left)); i++ {
+			l, rr := "", ""
 			if i < len(left) {
 				l = left[i]
 			}
-			body = append(body, fit(l, leftW)+sep+r[i])
+			if i < len(r) {
+				rr = r[i]
+			}
+			body = append(body, fit(l, leftW)+sep+rr)
 		}
 	} else {
 		body = append(right(iw), left...)
@@ -529,7 +603,7 @@ func (m *model) graphBox(W, avail int) []string {
 		return nil
 	}
 	g := m.snap.GPUs[m.sel]
-	h := m.hist[g.Index]
+	h := m.hist[g.BusID]
 	if h == nil {
 		return nil
 	}
@@ -559,11 +633,17 @@ func (m *model) graphBox(W, avail int) []string {
 		{"VRAM", h.vram, solid(mVRAM), fmtMiB(g.MemUsedMiB) + " " + pctStr(g.MemPct()), pctPeak},
 		{"Encoder", h.enc, solid(mEnc), pctStr(g.UtilEnc), pctPeak},
 		{"Decoder", h.dec, solid(mDec), pctStr(g.UtilDec), pctPeak},
+	}
+	if g.Vendor == vendorIntel {
+		specs[2] = spec{"Video", h.enc, solid(mEnc), pctStr(g.UtilVideo), pctPeak}
+		specs[3] = spec{"Video enhance", h.dec, solid(mDec), pctStr(g.UtilVEnh), pctPeak}
+	}
+	specs = append(specs, []spec{
 		{"Power", h.pwr, solid(mPower), numStr(g.PowerDraw, "%.1f W"),
 			func(v float64) string { return numStr(v*g.PowerLimit, "%.1f W") }},
 		{"Temp", h.temp, solid(mTemp), tempStr(g.Temp),
 			func(v float64) string { return tempStr(v * 100) }},
-	}
+	}...)
 	gap := 3
 	gw := (iw - gap*(cols-1)) / cols
 	var body []string
@@ -610,7 +690,7 @@ func (m *model) procBox(W, height int) []string {
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].p.UsedMiB > rows[j].p.UsedMiB })
 
 	iw := W - 4
-	hdr := fmt.Sprintf("%-3s %7s %-4s %-14s %8s %6s %7s  %s", "GPU", "PID", "TYPE", "CONTAINER", "GPU-MEM", "%CPU", "RSS", "COMMAND")
+	hdr := fmt.Sprintf("%-3s %7s %-4s %-14s %8s %5s %6s %7s  %s", "GPU", "PID", "TYPE", "CONTAINER", "GPU-MEM", "%GPU", "%CPU", "RSS", "COMMAND")
 	body := []string{bold(cBlue, fit(hdr, iw))}
 	maxRows := height - 3
 	if len(rows) == 0 {
@@ -637,9 +717,14 @@ func (m *model) procBox(W, height int) []string {
 		if p.RSS > 0 {
 			rss = fmtBytes(p.RSS)
 		}
+		gpuPct := "-" // NVIDIA doesn't report per-process utilisation in nvidia-smi -q
+		if !isNaN(p.GPUUtil) {
+			gpuPct = fg(levelColor(p.GPUUtil), fmt.Sprintf("%.0f", p.GPUUtil))
+		}
 		line := fmt.Sprintf("%-3d %7d %-4s ", r.gpu, p.PID, p.Type) +
 			fg(cCyan, fit(cont, 14)) + " " +
 			fg(cMagenta, fitRight(fmtMiB(p.UsedMiB), 8)) + " " +
+			fitRight(gpuPct, 5) + " " +
 			fitRight(numStr(p.CPU, "%.1f"), 6) + " " +
 			fitRight(rss, 7) + "  " + fg(cFg, cmd)
 		body = append(body, line)
